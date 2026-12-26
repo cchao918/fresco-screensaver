@@ -1,0 +1,51 @@
+Fresco 动态屏保完整备份（2026-12-26 22:19 最新版，含系统壁纸联动与自动同步竞态修复）
+=====================================================================
+
+备份文件                                原始路径
+fresco-screensaver.sh                   /home/chenchao/fresco-screensaver.sh
+fresco-video-screensaver.service        /home/chenchao/.config/systemd/user/fresco-video-screensaver.service
+settings_app.py                         /home/chenchao/.local/share/fresco-screensaver/settings_app.py
+lock_dialog.py                          /home/chenchao/.local/share/fresco-screensaver/lock_dialog.py
+overlay.py                              /home/chenchao/.local/share/fresco-screensaver/overlay.py
+fresco-screensaver-settings.desktop     /home/chenchao/.local/share/applications/fresco-screensaver-settings.desktop
+fresco-screensaver-settings.svg         /home/chenchao/.local/share/icons/hicolor/scalable/apps/fresco-screensaver-settings.svg
+config.toml                             /home/chenchao/.config/fresco/config.toml
+
+恢复方法（在备份目录执行）：
+  cp -p fresco-screensaver.sh            /home/chenchao/fresco-screensaver.sh
+  cp -p fresco-video-screensaver.service /home/chenchao/.config/systemd/user/
+  cp -p settings_app.py lock_dialog.py overlay.py /home/chenchao/.local/share/fresco-screensaver/
+  cp -p fresco-screensaver-settings.desktop      /home/chenchao/.local/share/applications/
+  cp -p fresco-screensaver-settings.svg          /home/chenchao/.local/share/icons/hicolor/scalable/apps/
+  cp -p config.toml                      /home/chenchao/.config/fresco/config.toml
+  chmod +x /home/chenchao/fresco-screensaver.sh /home/chenchao/.local/share/fresco-screensaver/*.py
+  systemctl --user daemon-reload
+  systemctl --user restart fresco-video-screensaver.service
+
+说明：
+- 本版本相比上次备份新增了：纯 bash 配置解析、test 即时 USR1 信号唤醒、
+  分钟级播放清单/GLSL 预热缓存（当前分钟+下一分钟）、overlay 光晕改为 GLSL 解析柔光
+  （着色器从 7.87MB 降到约 1.1MB）、密码框 0.4s ease-out 淡入且合成器不被旁路。
+- 运行时缓存位于 /tmp/fresco-shader-cache、/tmp/fresco-playlist-cache 和
+  ~/.cache/fresco-screensaver/，重启后自动生成，无需备份。
+
+2026-12-26 更新：
+- 新增配置项 VIDEO_RES（720 / 1080 / 2k，默认 720）与 VIDEO_FPS（30 / 60，默认 30）。
+- 设置界面「画面与声音」卡片内可直接下拉选择，保存后自动热重载并在后台预转码缓存。
+
+2026-12-26 壁纸同步更新：
+- 支持 Fresco 静态图片壁纸（kind=image 时生成对应清晰度 3 秒轻量静帧循环缓存，不再错误回退到全局旧视频）。
+- 清单缓存键加入各屏壁纸路径+size/mtime 签名，Fresco 配置 mtime 精确到纳秒。
+- 守护进程自动监听 ~/.config/fresco/config.toml 变化，一旦换壁纸立即重生成当前分钟指针与后台缓存；start_saver 也会拒绝早于 config.toml 的旧指针。
+- 新增命令 `bash ~/fresco-screensaver.sh sync-wallpaper` 及设置界面底部「同步壁纸」按钮：点击立即按当前所选清晰度/帧率并行生成最新壁纸缓存并刷新清单；若屏保正在播放会立即热切换新壁纸。
+
+2026-12-26 系统壁纸联动同步更新：
+- 新增配置 SYNC_SYSTEM_WALLPAPER=true（设置界面「画面与声音」内有开关，默认开启）。
+- 做缓存时（空闲预热与「同步壁纸」按钮）自动检查每块屏的 Fresco 壁纸签名；仅当某块屏壁纸变化时，将该屏所有虚拟桌面（按 kwinrc [Desktops] Number，当前 3 个）在 DDE Appearance1 里的系统壁纸替换为新生成的静态图。
+- 视频取第一帧，图片直接用原图，按屏保 FIT_MODE / cover_crop 逻辑裁切并缩放到显示器原生分辨率，不加模糊/变暗；存于 ~/.cache/fresco-screensaver/system-wallpapers/，状态记录于同目录上级 system-wallpapers.json。
+- 附带修复：设置界面 VIDEO_RES / VIDEO_FPS / 新开关均纳入未保存修改脏标记监听。
+
+2026-12-26 自动壁纸同步修复：
+- 修复自动换壁纸时旧预热任务晚完成顶包 current.txt 的竞态（write_current_ptr 校验构建前后的 config.toml mtime_ns 一致才写指针）。
+- 守护循环 Fresco 配置变化监听改为纳秒级 mtime+size（stat -c '%y:%s'），变化时立即单独调用 sync_system_wallpapers（带 flock 防并发）设置系统壁纸，不再等视频转码结束。
+- prewarm_playlist 加 flock 互斥防预热叠加，优先生成当前分钟指针；屏保正在播放且壁纸自动同步完成时通过 WP_SWITCH_FILE 通知主循环 start_saver 热切换新壁纸。

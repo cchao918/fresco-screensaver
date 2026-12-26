@@ -1,0 +1,185 @@
+version = 2
+autostart = true
+enabled = true
+pause_on_battery = false
+pause_on_covered = false
+pause_other_monitors = false
+scaling = "balanced"
+power_saving = "reduced"
+transition = "dissolve"
+low_memory = false
+performance_mode = false
+dde_mode = "auto"
+dde_icon_peek_secs = 0
+theme_mode = "system"
+language = "zh-CN"
+accent = "blue"
+last_seen_version = "1.1.56"
+first_run_epoch = 1787554369
+feedback_prompted = true
+feedback_reminders = true
+hover_previews = true
+telemetry = true
+telemetry_prompted = true
+telemetry_consent_version = 2
+audio_capture_consented = true
+browser_bridge = false
+apply_count = 105
+last_star_nudge = 1798166861
+tour_shown = true
+onboarding_version = 2
+seen_notifications = [
+    "5bf0026d-f394-4081-9d24-b949d837a171",
+    "1c21a389-9ab5-4941-8137-f0b2a308b020",
+    "537fd0a1-0a6c-463d-aa9e-bc35f52a7b36",
+    "e46596a6-5860-4553-b111-ffc68a9290e4",
+    "2fea929a-dd9a-4eae-8c30-b25d852a3374",
+    "074492fb-d9c0-4a1a-ba5b-991f1c9abfff",
+    "5d8da69b-c26d-4ce5-bc53-8590f0f9623a",
+    "35210a3f-f9e7-44b5-9529-e14effdbb4b3",
+    "657532d9-870d-4cab-9775-d5b44aadd05b",
+    "69f902fb-81f3-4b39-9213-48564ccdbfdc",
+    "8685f066-f756-463f-bce4-86b7405de7e2",
+    "15c2f7fd-3e3c-4867-9a84-ce65462ab4e1",
+    "3a489484-cea5-4004-87a3-11977949fe70",
+    "7bffd6b0-5a4f-49de-8a18-3e63325d18d1",
+    "8b3804bb-6440-46c3-8f00-1dc346ccaa5c",
+]
+last_update_check = 1798290491
+update_skipped_version = ""
+tray_icon = true
+schedule_paused = false
+
+[wallpaper]
+kind = "video"
+path = "/home/chenchao/Pictures/当前壁纸/三花.mp4"
+shuffle = false
+fit = "cover"
+rotation = 0
+transition = "fade"
+mute = true
+volume = 50
+
+[browser_wallpaper]
+kind = "image"
+path = "/home/chenchao/Pictures/当前壁纸/03.png"
+shuffle = false
+fit = "cover"
+rotation = 0
+mute = true
+volume = 50
+
+[monitors.DisplayPort-0]
+kind = "video"
+path = "/home/chenchao/Pictures/当前壁纸/三花.mp4"
+shuffle = false
+fit = "cover"
+rotation = 0
+transition = "fade"
+mute = true
+volume = 50
+
+[monitors.DisplayPort-1]
+kind = "video"
+path = "/home/chenchao/Pictures/当前壁纸/Cherry-Blossom-Yae-Miko-2720x1360.mp4"
+shuffle = false
+fit = "cover"
+rotation = 0
+transition = "fade"
+mute = true
+volume = 50
+
+[auto_cycle]
+enabled = false
+interval_min = 30
+shuffle = false
+
+[auto_cycle.source]
+kind = "library"
+
+[widgets]
+theme = "light"
+
+[widgets.lyrics]
+enabled = true
+style = "card"
+anchor = "topcenter"
+margin_px = 0
+font_size_pt = 20
+accent_follow = true
+show_next_line = true
+show_track_info = true
+offset_ms = 0
+
+[widgets.clock]
+enabled = false
+theme = "nos"
+anchor = "topright"
+font_size_pt = 62
+margin_px = 56
+show_seconds = false
+show_date = false
+use_24h = true
+accent_follow = true
+opacity = 255
+show_day_left = true
+
+[widgets.visualizer]
+enabled = false
+style = "ring"
+anchor = "topleft"
+width_pct = 60
+height_px = 120
+margin_px = 48
+bands = 32
+accent_follow = true
+colour = "#FFFFFF"
+gradient = "none"
+colour_end = "#FFFFFF"
+opacity = 220
+rounded = true
+
+[widgets.disc]
+enabled = true
+anchor = "bottomcenter"
+size_px = 220
+margin_px = 120
+spin = true
+opacity = 150
+
+[widgets.world_clock]
+enabled = false
+zones = []
+float_on_top = false
+anchor = "topright"
+font_size_pt = 22
+margin_px = 48
+
+[lockscreen]
+enabled = false
+preset = "classic"
+live_video = "always"
+dim = 0.1599999964237213
+blur = 0.10000000149011612
+blur_curve = 1
+clock_theme = "minimal"
+
+[lockscreen.wallpaper]
+kind = "video"
+path = "/home/chenchao/Pictures/当前壁纸/三花.mp4"
+shuffle = false
+fit = "cover"
+rotation = 0
+mute = true
+volume = 50
+
+[lockscreen.widgets]
+clock = false
+date = false
+greeting = false
+avatar = false
+now_playing = false
+album_art = false
+battery = false
+lyrics = false
+visualizer = false

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Fresco 屏保设置
+Name[zh_CN]=Fresco 屏保设置
+GenericName=Screensaver Settings
+Comment=编辑 Fresco 动态屏保与锁屏参数，支持应用、取消和测试运行
+Exec=/usr/bin/python3 /home/chenchao/.local/share/fresco-screensaver/settings_app.py
+Icon=fresco-screensaver-settings
+Terminal=false
+Categories=Settings;DesktopSettings;System;
+Keywords=screensaver;lock;fresco;屏保;锁屏;
+StartupNotify=true

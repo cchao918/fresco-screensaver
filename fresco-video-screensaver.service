@@ -1,0 +1,12 @@
+[Unit]
+Description=Fresco 动态屏保（空闲后全屏播放当前视频壁纸，动鼠标回桌面，无密码）
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/home/chenchao/fresco-screensaver.sh daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
