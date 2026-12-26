@@ -1,0 +1,106 @@
+# Fresco 动态屏保（Deepin 25 / DDE 25）
+
+把 [Fresco](https://github.com) 当前的动态视频壁纸变成一套**空闲后自动全屏播放的动态屏保**：登录页式的圆形头像 + 用户名 + 时间日期浮层，动一下鼠标/按键弹出密码框，输入系统用户密码（PAM）即可解锁回桌面。Fresco 换壁纸时，屏保和系统壁纸都会自动跟着换，不用手动干预。
+
+> 适用环境：Deepin 25（DDE 25 / `XDG_CURRENT_DESKTOP=DDE`）、X11 + `kwin_x11`、Fresco 动态壁纸（`fresco-bin` + `frescod`）、`dde-shell` 系统桌面。脚本内含大量针对该环境的硬编码路径（默认用户 `chenchao`），换机器/用户时需相应调整。
+
+## 核心特性
+
+- **系统壁纸自动联动**：Fresco 换壁纸时，自动把**换壁纸那块屏的所有虚拟桌面（当前 3 个）系统壁纸**一起替换；视频取第一帧、图片用原图，裁切模式与屏保一致，缩放到显示器原生分辨率，不加模糊/变暗。只动换壁纸的那块屏，另一块屏与锁屏壁纸不受影响。
+- **自动同步、无需手点**：守护进程以纳秒级精度监听 `~/.config/fresco/config.toml`；检测到变化立即单独设置系统壁纸（约 2 秒）并后台刷新屏保缓存（约 6 秒），屏保播放中也支持热切换；`mtime_ns` 一致性守卫与 `flock` 互斥防止旧预热任务晚完成顶包。
+- **低显卡占用**：预转码 720p/30fps 缓存视频（VAAPI 硬解）+ 8 taps GLSL 模糊 + 30fps 限帧，配合双线性放大，屏保自身 GPU 引擎占用约 5~6%、UVD 约 9%、显存约 290MB。
+- **清晰度与帧率可选**：`VIDEO_RES` 支持 `720`（默认，最省显卡）/ `1080` / `2k`；`VIDEO_FPS` 支持 `30`（默认）/ `60`。默认 720p/30。
+- **静态图片壁纸支持**：`kind=image` 时生成 3 秒轻量静帧循环缓存，不会错误回退到全局旧视频。
+- **图形设置界面**（GTK3）：固定窗口尺寸、不可最大化/调整大小，保存后自动热重载并在后台预转码缓存。
+- **开机自启与稳定性**：systemd 用户服务自启；守护循环等待 `DISPLAY`/`XAUTHORITY` 就绪再启动播放器，避免开机早于桌面时的崩溃；保持 KWin 合成器 active，密码框无黑底、0.4s 淡入。
+- **防误触与电源策略**：鼠标位移阈值（默认 60px/0.4s）过滤无线鼠标抖动；启动宽限、全屏程序时不触发、自动接管系统锁屏/关屏策略。
+
+## 文件清单
+
+| 文件 | 原始路径 | 说明 |
+|---|---|---|
+| `fresco-screensaver.sh` | `~/fresco-screensaver.sh` | 主控脚本（配置区、守护进程、清单/转码缓存、系统壁纸同步、命令入口） |
+| `settings_app.py` | `~/.local/share/fresco-screensaver/settings_app.py` | GTK3 图形设置界面 |
+| `lock_dialog.py` | `~/.local/share/fresco-screensaver/lock_dialog.py` | 解锁密码框（PAM 验证、0.4s 淡入） |
+| `overlay.py` | `~/.local/share/fresco-screensaver/overlay.py` | 头像/用户名/时间日期浮层与光晕 |
+| `fresco-video-screensaver.service` | `~/.config/systemd/user/fresco-video-screensaver.service` | systemd 用户自启服务 |
+| `fresco-screensaver-settings.desktop` | `~/.local/share/applications/fresco-screensaver-settings.desktop` | 设置界面桌面入口 |
+| `fresco-screensaver-settings.svg` | `~/.local/share/icons/hicolor/scalable/apps/fresco-screensaver-settings.svg` | 设置界面图标 |
+| `config.toml` | `~/.config/fresco/config.toml` | Fresco 壁纸配置快照（含各显示器壁纸路径，还原时按需选择） |
+| `原始路径对照.txt` | — | 各文件原始路径、还原命令与历次更新记录 |
+| `SHA256SUMS` | — | 上述 8 个核心文件的 SHA-256 校验和 |
+
+## 安装 / 还原
+
+在本仓库目录执行：
+
+```bash
+cp -p fresco-screensaver.sh ~/fresco-screensaver.sh
+cp -p fresco-video-screensaver.service ~/.config/systemd/user/
+mkdir -p ~/.local/share/fresco-screensaver
+cp -p settings_app.py lock_dialog.py overlay.py ~/.local/share/fresco-screensaver/
+cp -p fresco-screensaver-settings.desktop ~/.local/share/applications/
+cp -p fresco-screensaver-settings.svg ~/.local/share/icons/hicolor/scalable/apps/
+
+# 如需连 Fresco 壁纸配置一起还原（会覆盖当前壁纸选择），取消下一行注释：
+# cp -p config.toml ~/.config/fresco/config.toml
+
+chmod +x ~/fresco-screensaver.sh ~/.local/share/fresco-screensaver/*.py
+systemctl --user daemon-reload
+systemctl --user enable --now fresco-video-screensaver.service
+sha256sum -c SHA256SUMS   # 校验下载/复制是否完整
+```
+
+> 若不是 `chenchao` 用户，需同步修改 `fresco-screensaver.sh` 里的 `LOG_FILE` 以及 `settings_app.py` 中对应的路径常量。
+
+## 常用命令
+
+```bash
+~/fresco-screensaver.sh test                     # 立即触发一次屏保（秒响应，动鼠标输密码解锁）
+~/fresco-screensaver.sh status                   # 查看当前配置、服务状态、空闲时间与屏保进程数
+~/fresco-screensaver.sh stop                     # 立刻结束正在播放的屏保
+~/fresco-screensaver.sh sync-wallpaper           # 按 Fresco 最新壁纸立即生成缓存并同步各工作区系统壁纸
+~/fresco-screensaver.sh set BLUR 1 DIM 0.12      # 改参数并立即生效（无需重启服务）
+~/fresco-screensaver.sh set IDLE_MINUTES 3       # 改为空闲 3 分钟触发
+~/fresco-screensaver.sh on / off                 # 启用并自启 / 停用并关闭自启服务
+~/fresco-screensaver.sh help                     # 显示完整帮助
+```
+
+## 配置说明
+
+唯一配置来源是 `fresco-screensaver.sh` 顶部「配置区」；可直接编辑保存（守护进程自动重载），也可用 `set 键 值` 命令即时修改。图形界面中的开关与下拉框对应同样的键。
+
+| 键 | 默认值 | 说明 |
+|---|---|---|
+| `ENABLE` | `true` | 总开关 |
+| `IDLE_MINUTES` | `10` | 空闲多少分钟后进入动态屏保 |
+| `FIT_MODE` | `cover` | `cover` 铺满裁切（无黑边不变形）/ `tile` 平铺 |
+| `VIDEO_RES` | `720` | 预转码短边：`720` / `1080` / `2k` |
+| `VIDEO_FPS` | `30` | 帧率：`30` / `60` |
+| `SYNC_SYSTEM_WALLPAPER` | `true` | 做缓存时顺带替换该屏所有系统壁纸（视频取第一帧，模式与屏保一致） |
+| `BLUR` | `1` | 轻微虚化：`0` 关闭 / `1` 轻微 / `2` 稍强 |
+| `DIM` | `0.3` | 变暗强度：`0` 不变暗，`0.1~0.3` 由轻到明显 |
+| `MUTE` | `yes` | 屏保视频是否静音 |
+| `SHOW_AVATAR` | `true` | 显示圆形头像 + 用户名 + 时间 + 日期浮层 |
+| `AVATAR_PATH` | 空 | 自定义头像路径；留空自动用当前系统用户头像 |
+| `REQUIRE_PASSWORD` | `true` | 动鼠标后是否要输密码解锁（`false` 直接回桌面） |
+| `PROMPT_TIMEOUT` | `20` | 密码框无输入多少秒后退回屏保 |
+| `LOCK_PASSWORD` | 空 | 明文后备密码；留空用系统用户密码（PAM 验证） |
+| `SKIP_FULLSCREEN` | `true` | 已有全屏程序时不触发 |
+| `APPLY_POWER_POLICY` | `true` | 启动时接管系统锁屏/关屏/唤醒密码策略，避免打断屏保 |
+| `POLL_SEC` | `0.5` | 空闲检测间隔（秒） |
+| `MOVE_PX` | `60` | 鼠标唤醒位移阈值（0.4 秒内位移超过该像素才算动鼠标） |
+| `GRACE_SEC` | `1` | 屏保启动后的宽限秒数，避免刚触发时误弹密码框 |
+
+## 工作原理简述
+
+1. **壁纸来源**：按 Fresco 的 `~/.config/fresco/config.toml` 解析每块显示器的壁纸（优先 `monitors.<name>`，否则回退全局 `wallpaper`），支持视频与静态图片。
+2. **缓存预热**：ffmpeg 抽帧/预转码到 `~/.cache/fresco-screensaver/prewarm-videos/`（VAAPI 硬解播放），生成分钟级播放清单指针；`test` 通过 SIGUSR1 唤醒 + 清单/着色器缓存预热实现秒响应。
+3. **系统壁纸联动**：通过 D-Bus `org.deepin.dde.Appearance1` 的 `SetWorkspaceBackgroundForMonitor(ws, monitor, uri)` 精准写入指定显示器各虚拟桌面的壁纸槽位（对应 `WallpaperURls` 的 `Primary&&N` / `Subsidiary1&&N`），直接引用生成的首帧 PNG，不复制文件；`cover_crop` 与屏保一致。
+4. **并发防护**：`write_current_ptr` 校验 `config.toml` 的 `mtime_ns` 一致性；`prewarm_playlist` 与系统壁纸同步各自持 `flock` 互斥；播放器缓存刷新完成后经标记文件交回守护主循环热切换。
+
+运行时缓存（`~/.cache/fresco-screensaver/`、`/tmp/fresco-*`）在重启后自动生成，无需纳入备份。
+
+## 备份
+
+NAS 长期归档路径：`/media/chenchao/家庭存储/备份恢复/deepin备份/ai备份/fresco屏保自动壁纸联动-2026-12-26/`，内含完整文件、日志快照与还原说明（`README.md`）。
