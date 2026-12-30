@@ -26,6 +26,7 @@ IDLE_MINUTES=10  # 等待时间（分钟）：空闲多久后进入动态屏保�
 
 
 
+
 FIT_MODE=cover          # 画面模式：cover=高度自适应铺满裁切（无黑边不变形）| tile=同画面平铺
 MUTE=yes                # 屏保视频是否静音：yes / no
 SKIP_FULLSCREEN=true    # 已有全屏程序（游戏/全屏视频）时不触发：true / false
@@ -52,6 +53,8 @@ AVATAR_PATH=           # 自定义头像路径；留空则自动用当前系统�
 REQUIRE_PASSWORD=true  # 动鼠标/按键后要输入密码才解锁：true / false（false=直接回桌面）
 PROMPT_TIMEOUT=20      # 密码框无输入多少秒后退回屏保（秒）
 LOCK_PASSWORD=  # 明文后备密码；留空则直接用系统用户密码（PAM 验证）
+
+
 VIDEO_RES=720  # 画面清晰度（预转码缓存短边）：720(默认·最省显卡) / 1080 / 2k(2K 原生清晰度)
 SYNC_SYSTEM_WALLPAPER=true  # 做缓存时同步替换该系统桌面的所有系统壁纸（视频取第一帧，模式与屏保一致）：true / false
 
@@ -86,12 +89,35 @@ CONFIG_KEYS="ENABLE IDLE_MINUTES FIT_MODE MUTE SKIP_FULLSCREEN APPLY_POWER_POLIC
 SCRIPT_MTIME_FILE="/tmp/fresco-screensaver.mtime"
 DAEMON_PID_FILE="/tmp/fresco-screensaver.daemon.pid"
 DLG_FILE="$HOME/.local/share/fresco-screensaver/lock_dialog.py"
+DLG_WL_FILE="$HOME/.local/share/fresco-screensaver/lock_dialog_wayland.py"
 DLG_CMD_FILE="/tmp/fresco-screensaver-dlg.cmd"
 DLG_RC_FILE="/tmp/fresco-screensaver-dlg.rc"
 
-# ---------- X11 环境兜底：开机自启早于桌面会话导入 DISPLAY/XAUTHORITY 时自动补齐 ----------
-export DISPLAY="${DISPLAY:-:0}"
-if [ -z "${XAUTHORITY:-}" ]; then export XAUTHORITY="$HOME/.Xauthority"; fi
+# ---------- X11 环境兜底：兼容 X11(:0) 与 Treeland Wayland 会话(:1 + treeland-xauthority) ----------
+resolve_x_display() {
+    local d xa
+    for d in "${DISPLAY:-}" :1 :0; do
+        for xa in "${XAUTHORITY:-}" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/treeland-xauthority" "$HOME/.Xauthority"; do
+            [ -n "$d" ] || continue
+            if DISPLAY="$d" XAUTHORITY="$xa" xrandr --listmonitors >/dev/null 2>&1; then
+                export DISPLAY="$d" XAUTHORITY="$xa"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+if ! resolve_x_display; then
+    export DISPLAY="${DISPLAY:-:0}"
+    export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
+    # 守护进程开机自启时 XWayland 可能还没起来，等它就绪
+    if [ "${1:-}" = "daemon" ]; then
+        for _ in $(seq 1 240); do
+            sleep 0.5
+            resolve_x_display && break
+        done
+    fi
+fi
 
 mkdir -p "$(dirname "$LOG_FILE")"
 log() { local _ts; printf -v _ts '%(%F %T)T' -1; printf '%s %s\n' "$_ts" "$*" >> "$LOG_FILE"; }
@@ -487,19 +513,23 @@ PY
 }
 
 # 后台预生成「当前分钟」和「下一分钟」的完整播放清单与着色器缓存
-# 做缓存时顺带同步「某块屏的所有系统壁纸」（DDE 各虚拟工作区壁纸）：
-# 只处理 Fresco 壁纸发生变化的屏幕；视频取第一帧、图片直接裁切，裁切/缩放模式与屏保一致（cover_crop）。
-# 输出到显示器原生分辨率，不加模糊/变暗；D-Bus 只写值不同的工作区，另一块屏不受影响。
+# 做缓存时顺带同步当前桌面的系统壁纸与锁屏壁纸：
+# - Treeland Wayland：直接写用户 DConfig wallpaperConfig（按 EDID outputName 区分屏幕，读现有 numWorkspace 填满各工作区 + 锁屏，不增删、不切换工作区）；
+# - 旧 DDE/X11：通过 org.deepin.dde.Appearance1 写各虚拟工作区。
+# 生成的首帧 PNG 放在公共可读的 /var/cache/wallpapers/custom-wallpapers/<用户>/fresco-screensaver，
+# 确保以 dde 用户运行的 Treeland 壁纸进程也能读取；视频取第一帧、图片直接裁切，裁切/缩放模式与屏保一致（cover_crop）。
+# 输出到显示器原生分辨率，不加模糊/变暗。
 sync_system_wallpapers() {
     (
         flock -n 9 || exit 0
         SYNC_SW_FORCE="${1:-0}" /usr/bin/python3 - "$CFG_FILE" "$FIT_MODE" <<'PY'
-import hashlib, json, os, re, subprocess, sys, time, tomllib
+import glob, hashlib, json, os, pwd, re, shutil, subprocess, sys, time, tomllib
 
 cfg_file, fit_mode = sys.argv[1], sys.argv[2]
 force = os.environ.get("SYNC_SW_FORCE", "0") == "1"
 cfg = tomllib.load(open(cfg_file, "rb"))
 fb = cfg.get("wallpaper", {})
+uid = os.getuid()
 
 out = subprocess.check_output(["xrandr", "--listmonitors"], text=True, timeout=5)
 mons = []
@@ -514,8 +544,8 @@ for line in out.splitlines()[1:]:
         continue
     mons.append((p[-1], w, h))
 
-# 读取虚拟桌面数量（kwinrc [Desktops] Number）
-num_ws = 3
+# 读取虚拟桌面数量（旧 DDE 会话使用 kwinrc [Desktops] Number）
+num_ws = 2
 try:
     txt = open(os.path.expanduser("~/.config/kwinrc")).read()
     m = re.search(r"\[Desktops\][^\[]*?Number=(\d+)", txt, re.S)
@@ -525,6 +555,16 @@ except OSError:
     pass
 
 sw_dir = os.path.expanduser("~/.cache/fresco-screensaver/system-wallpapers")
+try:
+    uname = pwd.getpwuid(uid).pw_name
+    pub_base = f"/var/cache/wallpapers/custom-wallpapers/{uname}"
+    pub_dir = os.path.join(pub_base, "fresco-screensaver")
+    if os.path.isdir(pub_base) and os.access(pub_base, os.W_OK):
+        os.makedirs(pub_dir, exist_ok=True)
+        os.chmod(pub_dir, 0o755)
+        sw_dir = pub_dir
+except Exception:
+    pass
 os.makedirs(sw_dir, exist_ok=True)
 state_path = os.path.expanduser("~/.cache/fresco-screensaver/system-wallpapers.json")
 try:
@@ -561,8 +601,207 @@ def cover_crop(vw, vh, w, h):
     cx, cy = max(0, round((vw - cw) / 2.0)), max(0, round((vh - ch) / 2.0))
     return (max(2, int(round(cw))), max(2, int(round(ch))), cx, cy)
 
+# ---- Treeland Wayland 桌面壁纸（DConfig org.deepin.dde.treeland.user.wallpaperConfig）----
+try:
+    import gi
+    gi.require_version("Gio", "2.0")
+    gi.require_version("GLib", "2.0")
+    from gi.repository import Gio, GLib
+    GI_OK = True
+except Exception:
+    Gio = GLib = None
+    GI_OK = False
+
+DCFG_BUS = "org.desktopspec.ConfigManager"
+DCFG_PATH = f"/org_deepin_dde_treeland/org_deepin_dde_treeland_user/{uid}"
+wl_sock = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}"), "treeland.socket")
+treeland_detected = (
+    GI_OK
+    and os.path.isfile("/usr/share/dsg/configs/org.deepin.dde.treeland/org.deepin.dde.treeland.user.json")
+    and (
+        os.path.exists(wl_sock)
+        or os.environ.get("DDE_CURRENT_COMPOSITOR", "").lower() == "treeland"
+        or os.environ.get("DESKTOP_SESSION", "") == "treeland"
+        or os.environ.get("XDG_SESSION_DESKTOP", "") == "Treeland"
+    )
+)
+
+def td_bus():
+    return Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+
+def td_get(key):
+    if not GI_OK:
+        return None
+    try:
+        res = td_bus().call_sync(
+            DCFG_BUS, DCFG_PATH, "org.desktopspec.ConfigManager.Manager", "value",
+            GLib.Variant("(s)", (key,)), GLib.VariantType.new("(v)"),
+            Gio.DBusCallFlags.NONE, 8000, None)
+        return res.unpack()[0]
+    except Exception:
+        return None
+
+def td_set(key, val):
+    if not GI_OK:
+        return False, "PyGObject/Gio 不可用"
+    try:
+        td_bus().call_sync(
+            DCFG_BUS, DCFG_PATH, "org.desktopspec.ConfigManager.Manager", "setValue",
+            GLib.Variant("(sv)", (key, GLib.Variant("s", str(val)))),
+            GLib.VariantType.new("()"), Gio.DBusCallFlags.NONE, 8000, None)
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+
+def edid_output_name(conn):
+    for fp in glob.glob(f"/sys/class/drm/card*-{conn}/edid"):
+        try:
+            b = open(fp, "rb").read()
+        except OSError:
+            continue
+        if len(b) < 128:
+            continue
+        name = serial = ""
+        for i in range(4):
+            d = b[54 + 18 * i:54 + 18 * (i + 1)]
+            if len(d) < 18 or d[:2] != b"\0\0":
+                continue
+            if d[3] == 0xfc:
+                name = d[5:18].decode("ascii", "ignore").strip()
+            elif d[3] == 0xff:
+                serial = d[5:18].decode("ascii", "ignore").strip()
+        if name:
+            return name + serial
+    return ""
+
+def tw_entry_needs_update(entry, png_path, ws_count):
+    if not isinstance(entry, dict):
+        return True
+    if entry.get("lockScreenWallpaper") != png_path or entry.get("lockScreenWallpaperType") != 0:
+        return True
+    ws = entry.get("workspaces")
+    if not isinstance(ws, list) or len(ws) != ws_count:
+        return True
+    seen = set()
+    for item in ws:
+        if not isinstance(item, dict):
+            return True
+        idx = item.get("workspaceIndex")
+        if not isinstance(idx, int) or idx < 0 or idx >= ws_count or idx in seen:
+            return True
+        seen.add(idx)
+        if item.get("desktopWallpaper") != png_path or item.get("desktopWallpaperType") != 0:
+            return True
+    return len(seen) != ws_count
+
+def tw_update_entry(cfg_list, out_name, png_path, ws_count):
+    entry = None
+    for e in cfg_list:
+        if isinstance(e, dict) and e.get("outputName") == out_name:
+            entry = e
+            break
+    if entry is None:
+        entry = {"outputName": out_name, "workspaces": []}
+        cfg_list.append(entry)
+    entry["lockScreenWallpaper"] = png_path
+    entry["lockScreenWallpaperType"] = 0
+    old_ws = {}
+    for item in entry.get("workspaces", []) or []:
+        if isinstance(item, dict) and isinstance(item.get("workspaceIndex"), int):
+            old_ws[item["workspaceIndex"]] = item
+    new_ws = []
+    for i in range(ws_count):
+        item = dict(old_ws.get(i, {}))
+        item["desktopWallpaper"] = png_path
+        item["desktopWallpaperType"] = 0
+        item["workspaceIndex"] = i
+        new_ws.append(item)
+    entry["workspaces"] = new_ws
+
+treeland_mode = False
+tw_cfg = []
+tw_num_ws = 2
+if treeland_detected:
+    raw = td_get("wallpaperConfig")
+    if raw is not None:
+        try:
+            tw_cfg = json.loads(raw) if raw.strip() else []
+            if not isinstance(tw_cfg, list):
+                tw_cfg = []
+            nw_raw = td_get("numWorkspace")
+            try:
+                tw_num_ws = max(1, min(20, int(str(nw_raw).strip().strip('"'))))
+            except Exception:
+                tw_num_ws = 2
+            treeland_mode = True
+        except Exception as e:
+            print(f"Wayland 壁纸配置解析失败，跳过系统壁纸同步：{e}", file=sys.stderr)
+            treeland_mode = False
+
+def ensure_png(kind, src, w, h, png_path):
+    if os.path.isfile(png_path) and os.path.getsize(png_path) > 4096:
+        try:
+            if os.stat(png_path).st_mode & 0o777 != 0o644:
+                os.chmod(png_path, 0o644)
+        except OSError:
+            pass
+        return True
+    try:
+        vw, vh = map(int, subprocess.check_output(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", src],
+            text=True, timeout=10).strip().split("x"))
+    except Exception:
+        vw, vh = 0, 0
+    tmp_png = f"{png_path}.tmp.{os.getpid()}.png"
+    cmd = ["ffmpeg", "-y", "-v", "error", "-i", src]
+    if kind == "video":
+        cmd += ["-frames:v", "1"]
+    cr = cover_crop(vw, vh, w, h)
+    vf = (f"crop={cr[0]}:{cr[1]}:{cr[2]}:{cr[3]}," if cr else "") + f"scale={w}:{h}:flags=lanczos,setsar=1"
+    cmd += ["-vf", vf, "-update", "1", tmp_png]
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=30)
+    except Exception as e:
+        print(f"系统壁纸生成异常：{e}", file=sys.stderr)
+        return False
+    if r.returncode == 0 and os.path.isfile(tmp_png) and os.path.getsize(tmp_png) > 4096:
+        os.replace(tmp_png, png_path)
+        try:
+            os.chmod(png_path, 0o644)
+        except OSError:
+            pass
+        return True
+    try:
+        if os.path.exists(tmp_png):
+            os.remove(tmp_png)
+    except OSError:
+        pass
+    print(f"系统壁纸生成失败：{r.stderr.strip()[:160]}", file=sys.stderr)
+    return False
+
+def cleanup_old_png(safe, png_path):
+    prefix = f"sw-{safe}-"
+    now = time.time()
+    try:
+        for fn in os.listdir(sw_dir):
+            if fn.startswith(prefix) and fn.endswith(".png") and os.path.join(sw_dir, fn) != png_path:
+                fp = os.path.join(sw_dir, fn)
+                if now - os.path.getmtime(fp) > 3600:
+                    os.remove(fp)
+    except OSError:
+        pass
+
 new_state = dict(state)
 dirty_state = False
+tw_updates = []
+tw_all = []
+tw_by_out = {}
+if treeland_mode:
+    for e in tw_cfg:
+        if isinstance(e, dict) and isinstance(e.get("outputName"), str):
+            tw_by_out.setdefault(e["outputName"], e)
+
 for name, w, h in mons:
     m = cfg.get("monitors", {}).get(name, {})
     kind, src = m.get("kind"), m.get("path")
@@ -575,8 +814,32 @@ for name, w, h in mons:
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", name)
     tkey = hashlib.md5(f"sw1|{sig}".encode()).hexdigest()[:16]
     png_path = os.path.join(sw_dir, f"sw-{safe}-{tkey}.png")
-    uri = "file://" + png_path
+    prev_sig = (state.get(name) or {}).get("sig")
 
+    if treeland_mode:
+        out_name = edid_output_name(name)
+        if not out_name:
+            print(f"Wayland 系统壁纸：无法识别屏幕 {name} 的 EDID 输出 ID，跳过", file=sys.stderr)
+            continue
+        need_update = tw_entry_needs_update(tw_by_out.get(out_name), png_path, tw_num_ws)
+        png_ok = os.path.isfile(png_path) and os.path.getsize(png_path) > 4096
+        if png_ok:
+            tw_all.append((name, out_name, png_path))
+        if not force and prev_sig == sig and not need_update and png_ok:
+            continue
+        if not ensure_png(kind, src, w, h, png_path):
+            continue
+        if not png_ok:
+            tw_all.append((name, out_name, png_path))
+        tw_updates.append((name, out_name, png_path, kind, src, w, h))
+        new_state[name] = {"sig": sig, "uri": png_path}
+        dirty_state = True
+        mode_cn = "首帧" if kind == "video" else "静态图片"
+        print(f"Wayland 系统壁纸：屏幕 {name}（{out_name}）← {os.path.basename(src)}（{mode_cn}，{w}×{h} {fit_mode}，{tw_num_ws} 个工作区 + 锁屏）")
+        cleanup_old_png(safe, png_path)
+        continue
+
+    uri = "file://" + png_path
     # 先查各工作区现状：只有记录变化或存在不一致工作区时才需要动作
     cur = {}
     for ws in range(1, num_ws + 1):
@@ -584,60 +847,49 @@ for name, w, h in mons:
         if ok:
             cur[ws] = val
     mismatched = [ws for ws in range(1, num_ws + 1) if cur.get(ws, "") != uri]
-    prev_sig = (state.get(name) or {}).get("sig")
     if not force and prev_sig == sig and not mismatched:
         continue
-
-    if not (os.path.isfile(png_path) and os.path.getsize(png_path) > 4096):
-        try:
-            vw, vh = map(int, subprocess.check_output(
-                ["ffprobe", "-v", "error", "-select_streams", "v:0",
-                 "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", src],
-                text=True, timeout=10).strip().split("x"))
-        except Exception:
-            vw, vh = 0, 0
-        tmp_png = f"{png_path}.tmp.{os.getpid()}.png"
-        cmd = ["ffmpeg", "-y", "-v", "error", "-i", src]
-        if kind == "video":
-            cmd += ["-frames:v", "1"]
-        cr = cover_crop(vw, vh, w, h)
-        vf = (f"crop={cr[0]}:{cr[1]}:{cr[2]}:{cr[3]}," if cr else "") + f"scale={w}:{h}:flags=lanczos,setsar=1"
-        cmd += ["-vf", vf, "-update", "1", tmp_png]
-        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=30)
-        if r.returncode == 0 and os.path.isfile(tmp_png) and os.path.getsize(tmp_png) > 4096:
-            os.replace(tmp_png, png_path)
-        else:
-            try:
-                if os.path.exists(tmp_png):
-                    os.remove(tmp_png)
-            except OSError:
-                pass
-            print(f"屏幕 {name} 系统壁纸生成失败：{r.stderr.strip()[:120]}", file=sys.stderr)
-            continue
+    if not ensure_png(kind, src, w, h, png_path):
+        continue
 
     # 只写 D-Bus 当前值不同的工作区，避免无意义闪烁
     need_list = mismatched
-    set_ok = 0
     for ws in need_list:
-        ok, _ = qdbus("org.deepin.dde.Appearance1.SetWorkspaceBackgroundForMonitor", str(ws), name, uri)
-        if ok:
-            set_ok += 1
+        qdbus("org.deepin.dde.Appearance1.SetWorkspaceBackgroundForMonitor", str(ws), name, uri)
     new_state[name] = {"sig": sig, "uri": uri}
     dirty_state = True
     mode_cn = "首帧" if kind == "video" else "静态图片"
     print(f"系统壁纸同步：屏幕 {name} ← {os.path.basename(src)}（{mode_cn}，{w}×{h} {fit_mode} 裁切，{len(need_list) if need_list else 0} 处更新/共 {num_ws} 个工作区已就位）")
+    cleanup_old_png(safe, png_path)
 
-    # 清理同屏超过 1 小时的旧缓存图片（刚替换下来的旧图留一段时间供正在退场的界面使用）
-    prefix = f"sw-{safe}-"
-    now = time.time()
-    try:
-        for fn in os.listdir(sw_dir):
-            if fn.startswith(prefix) and fn.endswith(".png") and os.path.join(sw_dir, fn) != png_path:
-                fp = os.path.join(sw_dir, fn)
-                if now - os.path.getmtime(fp) > 3600:
-                    os.remove(fp)
-    except OSError:
-        pass
+if treeland_mode and tw_all:
+    # 同步更新旧 Appearance1 的内存值与配置，避免控制中心打开时拿旧路径把 Wayland 配置改回去；
+    # 只按 Treeland 当前工作区数量写 1..N（旧接口 1 起始），不触碰工作区数量与当前工作区。
+    leg_changed = False
+    for name, out_name, png_path in tw_all:
+        uri = "file://" + png_path
+        for ws in range(1, tw_num_ws + 1):
+            ok, curval = qdbus("org.deepin.dde.Appearance1.GetWorkspaceBackgroundForMonitor", str(ws), name)
+            if ok and curval == uri:
+                continue
+            ok2, _ = qdbus("org.deepin.dde.Appearance1.SetWorkspaceBackgroundForMonitor", str(ws), name, uri)
+            if ok2:
+                leg_changed = True
+    if leg_changed:
+        print("兼容外观服务壁纸已对齐（供控制中心读取，使用公共缓存路径）")
+
+if treeland_mode and tw_updates:
+    before_json = json.dumps(tw_cfg, ensure_ascii=False)
+    for name, out_name, png_path, kind, src, w, h in tw_updates:
+        tw_update_entry(tw_cfg, out_name, png_path, tw_num_ws)
+    after_json = json.dumps(tw_cfg, ensure_ascii=False)
+    if after_json != before_json:
+        ok, msg = td_set("wallpaperConfig", after_json)
+        if not ok:
+            print(f"Wayland 系统壁纸写入失败：{msg}", file=sys.stderr)
+            dirty_state = False
+        else:
+            print(f"Wayland 桌面与锁屏壁纸已同步（{len(tw_updates)} 块屏，{tw_num_ws} 个工作区，保持当前工作区不变）")
 
 if dirty_state:
     tmp_state = f"{state_path}.tmp.{os.getpid()}"
@@ -680,19 +932,28 @@ sync_wallpaper() {
     build_playlist "$(date +%s)" "1" >/dev/null 2>&1 &
     local pl_pid=$!
     PL_OUT="$pl_out" /usr/bin/python3 - "$CFG_FILE" <<'PY'
-import os, sys, tomllib
+import os, subprocess, sys, tomllib
 cfg = tomllib.load(open(sys.argv[1], "rb"))
 mons = cfg.get("monitors", {})
+names = {}
+try:
+    out = subprocess.check_output(["xrandr", "--listmonitors"], text=True, timeout=5)
+    for line in out.splitlines()[1:]:
+        p = line.strip().split()
+        if len(p) >= 4:
+            names[p[0].rstrip(":")] = p[-1]
+except Exception:
+    pass
 lines = [l.split("\t") for l in os.environ.get("PL_OUT", "").splitlines() if l.strip()]
 for f in lines:
     if len(f) >= 7:
         idx, path = f[0], f[6]
-        name = f"DisplayPort-{idx}" if idx.isdigit() else ""
+        name = names.get(idx, idx)
         m = mons.get(name, {})
         src = m.get("path") or cfg.get("wallpaper", {}).get("path", "?")
         kind = m.get("kind") or cfg.get("wallpaper", {}).get("kind", "")
         tag = "静态图片→轻量循环缓存" if kind == "image" else ("视频→预转码缓存" if "/tc-" in path else "原视频直读")
-        print(f"屏幕 {idx} [{kind}]：{os.path.basename(src)}\n    → {tag}（{os.path.basename(path)}）")
+        print(f"屏幕 {name} [{kind}]：{os.path.basename(src)}\n    → {tag}（{os.path.basename(path)}）")
 PY
     if [ "$SYNC_SYSTEM_WALLPAPER" = "true" ]; then
         sync_system_wallpapers 1 || true
@@ -779,7 +1040,7 @@ start_saver() {
         # --x11-bypass-compositor=no：mpv 默认 fs-only 会请求绕过合成器，导致 KWin 挂起合成
         # （全屏播放中途 Compositing.active 掉为 false），密码框透明失效出现黑底。
         # 30fps 限帧 + 便宜的双线性缩放（替代默认 36 次采样的 spline36），显著减轻着色器采样压力
-        mpv --no-config --loop-file=inf --gpu-api="$gpu_api" --hwdec="$hwdec" --vo=gpu \
+        env -u WAYLAND_DISPLAY mpv --no-config --loop-file=inf --gpu-api="$gpu_api" --hwdec="$hwdec" --vo=gpu \
             --x11-bypass-compositor=no --scale=bilinear --dscale=bilinear \
             $mute_opt --fullscreen --screen="$idx" --ontop "${crop_args[@]}" --vf-append="fps=$VIDEO_FPS" \
             --brightness="$bright" --contrast="$contrast" "${shader_args[@]}" \
@@ -872,8 +1133,20 @@ start_lock_dialog() {
     [ -f "$DLG_FILE" ] || return 1
     rm -f "$DLG_RC_FILE"
     printf '%s init\n' "$DLG_SEQ" > "$DLG_CMD_FILE"
-    FRESCO_LOCK_PASSWORD="$LOCK_PASSWORD" FRESCO_LOCK_CMD="$DLG_CMD_FILE" FRESCO_LOCK_RC="$DLG_RC_FILE" FRESCO_PID_FILE="$PID_FILE" FRESCO_REQUIRE_PASSWORD="$REQUIRE_PASSWORD" \
-        /usr/bin/python3 "$DLG_FILE" "" "$PROMPT_TIMEOUT" >>"$LOG_FILE" 2>&1 &
+    # Treeland/Wayland 会话使用原生层壳窗口（盖在屏保视频之上 + 抑制合成器快捷键）；X11 会话沿用旧版
+    # 开机竞态兜底：用户环境里 WAYLAND_DISPLAY 可能还没更新，但 Treeland socket 已就绪
+    local wl_sock="${WAYLAND_DISPLAY:-}"
+    if [ -z "$wl_sock" ] && [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/treeland.socket" ]; then
+        wl_sock="treeland.socket"
+        export WAYLAND_DISPLAY="$wl_sock"
+    fi
+    if [ -n "$wl_sock" ] && [ -f "$DLG_WL_FILE" ]; then
+        GDK_BACKEND=wayland GTK_IM_MODULE=gtk-im-context-simple FRESCO_LOCK_PASSWORD="$LOCK_PASSWORD" FRESCO_LOCK_CMD="$DLG_CMD_FILE" FRESCO_LOCK_RC="$DLG_RC_FILE" FRESCO_PID_FILE="$PID_FILE" FRESCO_REQUIRE_PASSWORD="$REQUIRE_PASSWORD" \
+            /usr/bin/python3 "$DLG_WL_FILE" "" "$PROMPT_TIMEOUT" >>"$LOG_FILE" 2>&1 &
+    else
+        GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1 FRESCO_LOCK_PASSWORD="$LOCK_PASSWORD" FRESCO_LOCK_CMD="$DLG_CMD_FILE" FRESCO_LOCK_RC="$DLG_RC_FILE" FRESCO_PID_FILE="$PID_FILE" FRESCO_REQUIRE_PASSWORD="$REQUIRE_PASSWORD" \
+            /usr/bin/python3 "$DLG_FILE" "" "$PROMPT_TIMEOUT" >>"$LOG_FILE" 2>&1 &
+    fi
     DLG_PID=$!
     DLG_SHOWN=0
 }
@@ -894,8 +1167,9 @@ for name in os.listdir('/proc'):
         continue
     try:
         args = open(f'/proc/{name}/cmdline', 'rb').read().split(b'\0')
+        a1 = args[1].decode(errors='ignore') if len(args) >= 2 else ''
         if len(args) >= 2 and b'python' in os.path.basename(args[0].decode(errors='ignore')) \
-                and args[1].decode(errors='ignore').endswith('lock_dialog.py'):
+                and (a1.endswith('lock_dialog.py') or a1.endswith('lock_dialog_wayland.py')):
             os.kill(int(name), signal.SIGKILL)
     except Exception:
         pass
@@ -1192,7 +1466,10 @@ case "$arg" in
         echo "ENABLE=$ENABLE  IDLE_MINUTES=$IDLE_MINUTES (${IDLE_MS}ms)  FIT_MODE=$FIT_MODE  MUTE=$MUTE"
         echo "BLUR=$BLUR  DIM=$DIM  MOVE_PX=$MOVE_PX  GRACE_SEC=$GRACE_SEC  POLL_SEC=$POLL_SEC  VIDEO_RES=$VIDEO_RES  VIDEO_FPS=$VIDEO_FPS"
         echo "服务状态: $(systemctl --user is-active "$SERVICE" 2>/dev/null) / 自启: $(systemctl --user is-enabled "$SERVICE" 2>/dev/null)"
-        echo "当前空闲: $(xprintidle 2>/dev/null)ms   屏保 mpv 进程数: $(pgrep -c -x mpv || echo 0)"
+        _act="$(last_activity_ms 2>/dev/null || echo 0)"
+        _idle=$(( $(date +%s%3N) - _act ))
+        [ "$_idle" -lt 0 ] && _idle=0
+        echo "当前空闲: ${_idle}ms   屏保 mpv 进程数: $(pgrep -cx mpv 2>/dev/null || true)"
         exit 0 ;;
     install-power)
         apply_power_policy; exit 0 ;;

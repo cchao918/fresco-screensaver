@@ -941,7 +941,7 @@ def anim_watch():
         if time.time() - anim_state.get('fade_ts', 0) > 0.06:
             p = x_root_pointer()
             p0 = anim_state.get('fade_pos')
-            if p and p0 and ((p[0] - p0[0]) ** 2 + (p[1] - p0[1]) ** 2) ** 0.5 >= 35:
+            if p and p0 and _saver_alive() and ((p[0] - p0[0]) ** 2 + (p[1] - p0[1]) ** 2) ** 0.5 >= 35:
                 show_dialog(cur_timeout)
     return True
 

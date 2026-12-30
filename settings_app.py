@@ -12,6 +12,9 @@ import subprocess
 import sys
 import threading
 
+# 不指定后端：清掉外部继承的 GDK_BACKEND，让 GTK 按当前会话默认选择 Wayland/X11
+os.environ.pop("GDK_BACKEND", None)
+
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
@@ -36,6 +39,29 @@ SAFE_TOKEN_RE = re.compile(r"^[^\s#'\"\\$`;|&<>()*?!]*$")
 CSS = b"""
 window.fresco-settings {
     background-color: #f3f5f9;
+}
+.titlebar-row {
+    background-color: #ffffff;
+    border-bottom: 1px solid #e4e7ec;
+}
+.win-ctl {
+    min-width: 28px;
+    min-height: 24px;
+    padding: 0 4px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    font-size: 15px;
+    color: #4b5563;
+}
+.win-ctl:hover {
+    background-color: #edf0f5;
+}
+.win-close:hover {
+    background-color: #e81123;
+    color: #ffffff;
 }
 .header-title {
     font-size: 17px;
@@ -269,6 +295,7 @@ class SettingsWindow(Gtk.Window):
         self.get_style_context().add_class("fresco-settings")
         self.FIXED_W = 1100
         self.set_default_size(self.FIXED_W, 620)
+        self.set_decorated(False)
         self.set_resizable(False)
         self.set_position(Gtk.WindowPosition.CENTER)
         self._cards = []
@@ -308,9 +335,26 @@ class SettingsWindow(Gtk.Window):
 
         self.refresh_btn = Gtk.Button(label="刷新状态")
         self.refresh_btn.connect("clicked", lambda *_: self.update_status_pills())
-        top.pack_end(self.refresh_btn, False, False, 0)
+        self.btn_min = Gtk.Button(label="−")
+        self.btn_min.set_tooltip_text("最小化")
+        self.btn_min.get_style_context().add_class("win-ctl")
+        self.btn_min.connect("clicked", lambda *_: self.iconify())
+        self.btn_close = Gtk.Button(label="×")
+        self.btn_close.set_tooltip_text("关闭")
+        self.btn_close.get_style_context().add_class("win-ctl")
+        self.btn_close.get_style_context().add_class("win-close")
+        self.btn_close.connect("clicked", lambda *_: self.close())
+        top_end = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        top_end.pack_start(self.refresh_btn, False, False, 0)
+        top_end.pack_start(self.btn_min, False, False, 0)
+        top_end.pack_start(self.btn_close, False, False, 0)
+        top.pack_end(top_end, False, False, 0)
         self._top_box = top
-        root.pack_start(top, False, False, 0)
+        titlebar = Gtk.EventBox()
+        titlebar.get_style_context().add_class("titlebar-row")
+        titlebar.connect("button-press-event", self._on_titlebar_press)
+        titlebar.add(top)
+        root.pack_start(titlebar, False, False, 0)
 
         # 运行状态条
         pill = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
@@ -412,7 +456,7 @@ class SettingsWindow(Gtk.Window):
 
         self.w_sync_sw = make_switch(True)
         c2.add_row("同步系统壁纸 (SYNC_SYSTEM_WALLPAPER)", self.w_sync_sw,
-                   "做缓存时顺带把换壁纸那块屏的所有系统壁纸一并替换：视频取第一帧，裁切模式与屏保一致。")
+                   "做缓存时同步替换当前桌面各工作区与锁屏壁纸（Wayland/Treeland 直接写入，旧 DDE 走兼容接口）：视频取第一帧，裁切模式与屏保一致。")
 
         self.w_blur = make_combo([
             ("0", "0 - 关闭模糊"),
@@ -529,6 +573,12 @@ class SettingsWindow(Gtk.Window):
         self.connect("window-state-event", self._prevent_maximize)
 
     # ---------- 固定窗口布局 ----------
+    def _on_titlebar_press(self, _widget, event):
+        if event.type == Gdk.EventType.BUTTON_PRESS and event.button == 1:
+            self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
+            return True
+        return False
+
     def _prevent_maximize(self, _win, event):
         if event.changed_mask & Gdk.WindowState.MAXIMIZED:
             self.unmaximize()
