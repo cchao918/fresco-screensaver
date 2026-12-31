@@ -29,6 +29,8 @@
 | `fresco-video-screensaver.service` | `~/.config/systemd/user/fresco-video-screensaver.service` | systemd 用户自启服务 |
 | `fresco-screensaver-settings.desktop` | `~/.local/share/applications/fresco-screensaver-settings.desktop` | 设置界面桌面入口 |
 | `fresco-screensaver-settings.svg` | `~/.local/share/icons/hicolor/scalable/apps/fresco-screensaver-settings.svg` | 设置界面图标 |
+| `fresco-screensaver-lock.desktop` | `~/.local/share/applications/fresco-screensaver-lock.desktop` | 锁屏桌面入口（启动器中搜索「锁屏」） |
+| `fresco-screensaver-lock.svg` | `~/.local/share/icons/hicolor/scalable/apps/fresco-screensaver-lock.svg` | 锁屏入口图标 |
 | `config.toml` | `~/.config/fresco/config.toml` | Fresco 壁纸配置快照（含各显示器壁纸路径，还原时按需选择） |
 | `原始路径对照.txt` | — | 各文件原始路径、还原命令与历次更新记录 |
 | `SHA256SUMS` | — | 上述核心文件的 SHA-256 校验和 |
@@ -42,8 +44,8 @@ cp -p fresco-screensaver.sh ~/fresco-screensaver.sh
 cp -p fresco-video-screensaver.service ~/.config/systemd/user/
 mkdir -p ~/.local/share/fresco-screensaver
 cp -p settings_app.py lock_dialog.py lock_dialog_wayland.py overlay.py ~/.local/share/fresco-screensaver/
-cp -p fresco-screensaver-settings.desktop ~/.local/share/applications/
-cp -p fresco-screensaver-settings.svg ~/.local/share/icons/hicolor/scalable/apps/
+cp -p fresco-screensaver-settings.desktop fresco-screensaver-lock.desktop ~/.local/share/applications/
+cp -p fresco-screensaver-settings.svg fresco-screensaver-lock.svg ~/.local/share/icons/hicolor/scalable/apps/
 
 # 如需连 Fresco 壁纸配置一起还原（会覆盖当前壁纸选择），取消下一行注释：
 # cp -p config.toml ~/.config/fresco/config.toml
@@ -60,6 +62,7 @@ sha256sum -c SHA256SUMS   # 校验下载/复制是否完整
 
 ```bash
 ~/fresco-screensaver.sh test                     # 立即触发一次屏保（秒响应，动鼠标输密码解锁）
+~/fresco-screensaver.sh lock                     # 立即锁屏（Fresco 屏保 + 密码，各显示器播放各自壁纸）
 ~/fresco-screensaver.sh status                   # 查看当前配置、服务状态、空闲时间与屏保进程数
 ~/fresco-screensaver.sh stop                     # 立刻结束正在播放的屏保
 ~/fresco-screensaver.sh sync-wallpaper           # 按 Fresco 最新壁纸立即生成缓存并同步当前工作区桌面与锁屏壁纸
@@ -68,6 +71,21 @@ sha256sum -c SHA256SUMS   # 校验下载/复制是否完整
 ~/fresco-screensaver.sh on / off                 # 启用并自启 / 停用并关闭自启服务
 ~/fresco-screensaver.sh help                     # 显示完整帮助
 ```
+
+## 锁屏入口（X11 下用 Fresco 屏保当锁屏）
+
+Deepin 自带锁屏 `dde-lock` 在 X11 下只取单张用户 `GreeterBackground` 并用 `ImageEffect` 模糊后铺到所有显示器（每个屏显示同一张图，竖屏会被裁切），做不到每块屏用自己的桌面壁纸；而 Fresco 屏保的播放清单本来就是按屏独立播放各自桌面的壁纸，并且自带 PAM 密码框，所以把锁屏入口切到它：
+
+1. **`Super+L`**：快捷键设置里有一条自定义快捷键「屏幕保护锁屏」，绑定 `Meta+L`，执行 `bash /home/chenchao/fresco-screensaver.sh lock`（系统自带的「锁屏界面」快捷键已解绑，避免冲突）。
+2. **电源菜单**：系统关机界面里的「锁屏」按钮走的是 dde-lock 自己的单图锁屏，无法外部重定向，因此将其隐藏：
+   ```bash
+   dde-dconfig set -a org.deepin.dde.session-shell -r org.deepin.dde.session-shell -k systemLock -v 2
+   ```
+   （`0` 恢复显示，`1` 禁用但仍显示，`2` 隐藏）。
+3. **启动器入口**：`fresco-screensaver-lock.desktop` 在启动器里提供「Fresco 锁屏」，点击即执行 `fresco-screensaver.sh lock`。
+4. **空闲自动锁屏**：守护进程空闲 `IDLE_MINUTES` 分钟后自动进入同一个屏保，动鼠标/按键弹出密码框；`APPLY_POWER_POLICY=true` 时会关闭系统自动锁屏/关屏/休眠策略，避免系统自带的单图锁屏抢先出现。
+
+锁屏后各显示器分别全屏播放各自桌面壁纸的缓存视频 + 虚化/暗化 + 头像时钟浮层，输系统密码（或 `LOCK_PASSWORD`）解锁；`REQUIRE_PASSWORD=false` 时动鼠标直接回桌面。
 
 ## 配置说明
 

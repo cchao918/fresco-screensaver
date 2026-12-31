@@ -5,7 +5,7 @@
 #   不锁屏、不要密码。以后在 Fresco 里换壁纸，屏保会自动跟着换。
 #
 # 推荐用服务方式（已默认开启自启），命令立刻返回、不占终端：
-#   ~/fresco-screensaver.sh test     立即触发一次屏保，动鼠标输密码解锁
+#   ~/fresco-screensaver.sh lock     立即锁屏（播放 Fresco 动态屏保，输密码解锁）
 #   ~/fresco-screensaver.sh stop     立刻结束正在播放的屏保
 #   ~/fresco-screensaver.sh status   查看当前配置与运行状态
 #   ~/fresco-screensaver.sh set BLUR 1 DIM 0.12   改参数并立即生效（无需重启服务）
@@ -1407,6 +1407,7 @@ cat <<EOF
 
  命令：
    test        立即触发一次屏保，动鼠标输密码解锁（命令瞬间返回）
+   lock        立即锁屏：播放 Fresco 屏保并要求输密码解锁（Super+L 调用的就是它）
    stop        立刻结束正在播放的屏保
    status      查看当前配置、服务状态、空闲时间与屏保进程数
    sync-wallpaper  立即按 Fresco 最新壁纸生成缓存并同步各工作区系统壁纸
@@ -1420,6 +1421,7 @@ cat <<EOF
 
  常用示例：
    ~/fresco-screensaver.sh test        # 马上看效果，动鼠标退出
+   ~/fresco-screensaver.sh lock        # 立即锁屏（Fresco 屏保 + 密码）
    ~/fresco-screensaver.sh status      # 看配置与运行状态
    ~/fresco-screensaver.sh set BLUR 1 DIM 0.12   # 改虚化/变暗，立即生效
    ~/fresco-screensaver.sh set IDLE_MINUTES 3    # 改为空闲 3 分钟触发
@@ -1577,7 +1579,7 @@ case "$arg" in
         systemctl --user disable --now "$SERVICE"
         write_conf_key ENABLE false
         echo "已禁用并停止：$SERVICE"; exit 0 ;;
-    test|t)
+    test|t|lock)
         if service_running; then
             : > "$TRIGGER_FILE"
             # 立即用 SIGUSR1 唤醒守护进程，打断它的 POLL_SEC sleep（避免最多等 0.5s 轮询间隔）
@@ -1586,10 +1588,18 @@ case "$arg" in
             if [ -n "$dp" ] && [ -r "/proc/$dp/cmdline" ] && tr '\0' ' ' < "/proc/$dp/cmdline" 2>/dev/null | grep -q "fresco-screensaver.sh"; then
                 kill -USR1 "$dp" 2>/dev/null || true
             fi
-            echo "已触发动态屏保（双屏全屏播放 Fresco 当前视频），动一下鼠标或按任意键即可退出。"
+            if [ "$arg" = "lock" ]; then
+                if [ "$REQUIRE_PASSWORD" != "true" ]; then
+                    echo "提示：当前 REQUIRE_PASSWORD=false，锁屏后动鼠标会直接回桌面；需要密码保护请设 REQUIRE_PASSWORD=true。"
+                fi
+                echo "已锁定屏幕（Fresco 动态屏保，各显示器播放各自壁纸），动一下鼠标或按任意键输入密码解锁。"
+            else
+                echo "已触发动态屏保（双屏全屏播放 Fresco 当前视频），动一下鼠标或按任意键即可解锁退出。"
+            fi
         else
-            echo "屏保服务未运行，请先执行：~/fresco-screensaver.sh on"
+            echo "屏保服务未运行，无法锁屏/触发屏保；请先执行：~/fresco-screensaver.sh on"
             echo "（或直接前台运行：bash ~/fresco-screensaver.sh）"
+            exit 1
         fi
         exit 0 ;;
     daemon|run)

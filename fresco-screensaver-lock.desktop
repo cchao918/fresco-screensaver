@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Fresco 锁屏
+Name[zh_CN]=Fresco 锁屏
+GenericName=Lock Screen
+Comment=立即进入 Fresco 动态屏保锁屏（各显示器播放各自桌面壁纸，需输入密码解锁）
+Exec=/home/chenchao/fresco-screensaver.sh lock
+Icon=fresco-screensaver-lock
+Terminal=false
+Categories=Utility;DesktopSettings;System;
+Keywords=lock;screensaver;fresco;锁屏;屏保;
+StartupNotify=false
