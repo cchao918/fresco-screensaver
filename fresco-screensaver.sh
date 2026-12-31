@@ -27,6 +27,7 @@ IDLE_MINUTES=10  # 等待时间（分钟）：空闲多久后进入动态屏保�
 
 
 
+
 FIT_MODE=cover          # 画面模式：cover=高度自适应铺满裁切（无黑边不变形）| tile=同画面平铺
 MUTE=yes                # 屏保视频是否静音：yes / no
 SKIP_FULLSCREEN=true    # 已有全屏程序（游戏/全屏视频）时不触发：true / false
@@ -118,6 +119,19 @@ if ! resolve_x_display; then
         done
     fi
 fi
+
+# 当前是否是 Treeland Wayland 会话：
+# X11 会话里 treeland-sd.socket/treeland-xwayland 可能残留或被误激活，绝不能只看 treeland.socket；
+# 以 Treeland 合成器进程为准（X11 下为假），XWayland 用 treeland-xauthority 作为兜底。
+is_treeland_session() {
+    pgrep -x treeland >/dev/null 2>&1 && return 0
+    if [ "${DISPLAY:-}" = ":1" ] && [ "${XAUTHORITY:-}" = "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/treeland-xauthority" ]; then
+        return 0
+    fi
+    return 1
+}
+# X11 会话清掉可能残留的 WAYLAND_DISPLAY，避免后续子进程误判为 Wayland
+is_treeland_session || unset WAYLAND_DISPLAY
 
 mkdir -p "$(dirname "$LOG_FILE")"
 log() { local _ts; printf -v _ts '%(%F %T)T' -1; printf '%s %s\n' "$_ts" "$*" >> "$LOG_FILE"; }
@@ -520,9 +534,11 @@ PY
 # 确保以 dde 用户运行的 Treeland 壁纸进程也能读取；视频取第一帧、图片直接裁切，裁切/缩放模式与屏保一致（cover_crop）。
 # 输出到显示器原生分辨率，不加模糊/变暗。
 sync_system_wallpapers() {
+    local treeland_flag=0
+    is_treeland_session && treeland_flag=1
     (
         flock -n 9 || exit 0
-        SYNC_SW_FORCE="${1:-0}" /usr/bin/python3 - "$CFG_FILE" "$FIT_MODE" <<'PY'
+        FRESCO_TREELAND="$treeland_flag" SYNC_SW_FORCE="${1:-0}" /usr/bin/python3 - "$CFG_FILE" "$FIT_MODE" <<'PY'
 import glob, hashlib, json, os, pwd, re, shutil, subprocess, sys, time, tomllib
 
 cfg_file, fit_mode = sys.argv[1], sys.argv[2]
@@ -544,13 +560,15 @@ for line in out.splitlines()[1:]:
         continue
     mons.append((p[-1], w, h))
 
-# 读取虚拟桌面数量（旧 DDE 会话使用 kwinrc [Desktops] Number）
+# 读取虚拟桌面数量（X11 Deepin 27/KWin 在 [VirtualDesktops]，旧版 DDE 在 [Desktops]）
 num_ws = 2
 try:
     txt = open(os.path.expanduser("~/.config/kwinrc")).read()
-    m = re.search(r"\[Desktops\][^\[]*?Number=(\d+)", txt, re.S)
-    if m:
-        num_ws = max(1, min(20, int(m.group(1))))
+    for sec in ("VirtualDesktops", "Desktops"):
+        m = re.search(rf"\[{sec}\][^\[]*?Number=(\d+)", txt, re.S)
+        if m:
+            num_ws = max(1, min(20, int(m.group(1))))
+            break
 except OSError:
     pass
 
@@ -614,16 +632,29 @@ except Exception:
 
 DCFG_BUS = "org.desktopspec.ConfigManager"
 DCFG_PATH = f"/org_deepin_dde_treeland/org_deepin_dde_treeland_user/{uid}"
-wl_sock = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}"), "treeland.socket")
+
+def _treeland_running():
+    try:
+        for pid in os.listdir('/proc'):
+            if pid.isdigit():
+                try:
+                    if open(f'/proc/{pid}/comm').read().strip() == 'treeland':
+                        return True
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return False
+
+_tl_flag = os.environ.get("FRESCO_TREELAND")
+if _tl_flag in ("0", "1"):
+    session_is_treeland = (_tl_flag == "1")
+else:
+    session_is_treeland = os.environ.get("XDG_SESSION_TYPE", "") != "x11" and _treeland_running()
 treeland_detected = (
     GI_OK
+    and session_is_treeland
     and os.path.isfile("/usr/share/dsg/configs/org.deepin.dde.treeland/org.deepin.dde.treeland.user.json")
-    and (
-        os.path.exists(wl_sock)
-        or os.environ.get("DDE_CURRENT_COMPOSITOR", "").lower() == "treeland"
-        or os.environ.get("DESKTOP_SESSION", "") == "treeland"
-        or os.environ.get("XDG_SESSION_DESKTOP", "") == "Treeland"
-    )
 )
 
 def td_bus():
@@ -652,6 +683,50 @@ def td_set(key, val):
         return True, ""
     except Exception as e:
         return False, str(e)
+
+# X11 下 dde-shell 桌面背景插件（BackgroundDDE）只监听 DConfig org.deepin.dde.appearance
+# 的 Wallpaper_Uris 值变化；外观服务在多屏/失效输出映射下生成的 Wallpaper_Uris 只跟随最后
+# 一块屏，主屏换壁纸时不会变化，导致桌面不重绘。这里保持内容不变、只切换尾部换行，
+# 强制 DConfig 发出 valueChanged 让桌面刷新。
+DCFG_APP_PATH = f"/org_deepin_dde_appearance/org_deepin_dde_appearance/{uid}"
+
+def app_cfg_get(key):
+    if not GI_OK:
+        return None
+    try:
+        res = td_bus().call_sync(
+            DCFG_BUS, DCFG_APP_PATH, "org.desktopspec.ConfigManager.Manager", "value",
+            GLib.Variant("(s)", (key,)), GLib.VariantType.new("(v)"),
+            Gio.DBusCallFlags.NONE, 8000, None)
+        return res.unpack()[0]
+    except Exception:
+        return None
+
+def app_cfg_set(key, val):
+    if not GI_OK:
+        return False
+    try:
+        td_bus().call_sync(
+            DCFG_BUS, DCFG_APP_PATH, "org.desktopspec.ConfigManager.Manager", "setValue",
+            GLib.Variant("(sv)", (key, GLib.Variant("s", str(val)))),
+            GLib.VariantType.new("()"), Gio.DBusCallFlags.NONE, 8000, None)
+        return True
+    except Exception:
+        return False
+
+def x11_refresh_desktop_background():
+    if not GI_OK:
+        return False
+    cur = app_cfg_get("Wallpaper_Uris")
+    if cur is None:
+        return False
+    if not cur.strip():
+        target = "{}"
+    elif cur.endswith("\n"):
+        target = cur[:-1]
+    else:
+        target = cur + "\n"
+    return app_cfg_set("Wallpaper_Uris", target)
 
 def edid_output_name(conn):
     for fp in glob.glob(f"/sys/class/drm/card*-{conn}/edid"):
@@ -797,6 +872,7 @@ dirty_state = False
 tw_updates = []
 tw_all = []
 tw_by_out = {}
+x11_changed = False
 if treeland_mode:
     for e in tw_cfg:
         if isinstance(e, dict) and isinstance(e.get("outputName"), str):
@@ -854,13 +930,27 @@ for name, w, h in mons:
 
     # 只写 D-Bus 当前值不同的工作区，避免无意义闪烁
     need_list = mismatched
+    wrote = False
     for ws in need_list:
-        qdbus("org.deepin.dde.Appearance1.SetWorkspaceBackgroundForMonitor", str(ws), name, uri)
+        ok2, _ = qdbus("org.deepin.dde.Appearance1.SetWorkspaceBackgroundForMonitor", str(ws), name, uri)
+        if ok2:
+            wrote = True
+    if need_list and not wrote:
+        print(f"系统壁纸写入失败：屏幕 {name}（{os.path.basename(src)}，{len(need_list)} 个工作区）", file=sys.stderr)
+        continue
+    if wrote:
+        x11_changed = True
     new_state[name] = {"sig": sig, "uri": uri}
     dirty_state = True
     mode_cn = "首帧" if kind == "video" else "静态图片"
     print(f"系统壁纸同步：屏幕 {name} ← {os.path.basename(src)}（{mode_cn}，{w}×{h} {fit_mode} 裁切，{len(need_list) if need_list else 0} 处更新/共 {num_ws} 个工作区已就位）")
     cleanup_old_png(safe, png_path)
+
+if not treeland_mode and x11_changed:
+    if x11_refresh_desktop_background():
+        print("已通知 X11 桌面背景刷新")
+    else:
+        print("X11 桌面背景刷新通知失败（DConfig Wallpaper_Uris 不可写）", file=sys.stderr)
 
 if treeland_mode and tw_all:
     # 同步更新旧 Appearance1 的内存值与配置，避免控制中心打开时拿旧路径把 Wayland 配置改回去；
@@ -1133,18 +1223,21 @@ start_lock_dialog() {
     [ -f "$DLG_FILE" ] || return 1
     rm -f "$DLG_RC_FILE"
     printf '%s init\n' "$DLG_SEQ" > "$DLG_CMD_FILE"
-    # Treeland/Wayland 会话使用原生层壳窗口（盖在屏保视频之上 + 抑制合成器快捷键）；X11 会话沿用旧版
-    # 开机竞态兜底：用户环境里 WAYLAND_DISPLAY 可能还没更新，但 Treeland socket 已就绪
-    local wl_sock="${WAYLAND_DISPLAY:-}"
-    if [ -z "$wl_sock" ] && [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/treeland.socket" ]; then
-        wl_sock="treeland.socket"
-        export WAYLAND_DISPLAY="$wl_sock"
+    # Treeland/Wayland 会话使用原生层壳窗口（盖在屏保视频之上 + 抑制合成器快捷键）；X11 会话沿用旧版。
+    # 按会话实际类型选择，且不把 WAYLAND_DISPLAY 污染到守护进程全局环境（X11 子进程显式清除）
+    local use_wl=0 wl_sock=""
+    if is_treeland_session && [ -f "$DLG_WL_FILE" ]; then
+        wl_sock="${WAYLAND_DISPLAY:-}"
+        if [ -z "$wl_sock" ] || [ ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$wl_sock" ]; then
+            wl_sock="treeland.socket"
+        fi
+        use_wl=1
     fi
-    if [ -n "$wl_sock" ] && [ -f "$DLG_WL_FILE" ]; then
-        GDK_BACKEND=wayland GTK_IM_MODULE=gtk-im-context-simple FRESCO_LOCK_PASSWORD="$LOCK_PASSWORD" FRESCO_LOCK_CMD="$DLG_CMD_FILE" FRESCO_LOCK_RC="$DLG_RC_FILE" FRESCO_PID_FILE="$PID_FILE" FRESCO_REQUIRE_PASSWORD="$REQUIRE_PASSWORD" \
+    if [ "$use_wl" = "1" ]; then
+        WAYLAND_DISPLAY="$wl_sock" GDK_BACKEND=wayland GTK_IM_MODULE=gtk-im-context-simple FRESCO_LOCK_PASSWORD="$LOCK_PASSWORD" FRESCO_LOCK_CMD="$DLG_CMD_FILE" FRESCO_LOCK_RC="$DLG_RC_FILE" FRESCO_PID_FILE="$PID_FILE" FRESCO_REQUIRE_PASSWORD="$REQUIRE_PASSWORD" \
             /usr/bin/python3 "$DLG_WL_FILE" "" "$PROMPT_TIMEOUT" >>"$LOG_FILE" 2>&1 &
     else
-        GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1 FRESCO_LOCK_PASSWORD="$LOCK_PASSWORD" FRESCO_LOCK_CMD="$DLG_CMD_FILE" FRESCO_LOCK_RC="$DLG_RC_FILE" FRESCO_PID_FILE="$PID_FILE" FRESCO_REQUIRE_PASSWORD="$REQUIRE_PASSWORD" \
+        env -u WAYLAND_DISPLAY GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1 FRESCO_LOCK_PASSWORD="$LOCK_PASSWORD" FRESCO_LOCK_CMD="$DLG_CMD_FILE" FRESCO_LOCK_RC="$DLG_RC_FILE" FRESCO_PID_FILE="$PID_FILE" FRESCO_REQUIRE_PASSWORD="$REQUIRE_PASSWORD" \
             /usr/bin/python3 "$DLG_FILE" "" "$PROMPT_TIMEOUT" >>"$LOG_FILE" 2>&1 &
     fi
     DLG_PID=$!
